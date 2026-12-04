@@ -195,6 +195,11 @@ def load_samples(source_dir: Path, task: str = "") -> list[dict[str, Any]]:
         if audio is not None and audio_path is not None:
             sample["audio"] = audio
             sample["audio_path"] = str((source_dir / audio_path).resolve())
+        if task == "full_duplex":
+            sample["timeline_jsonl"] = str(gt.resolve())
+            for field in ("schema_version", "time_unit", "time_origin", "duration", "user_segments", "metadata"):
+                if field in row:
+                    sample[field] = row[field]
         if isinstance(row.get("duration_sec"), (int, float)):
             sample["duration_sec"] = row["duration_sec"]
         if isinstance(row.get("sample_rate"), (int, float)):

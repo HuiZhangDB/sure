@@ -30,7 +30,12 @@ for _parent in Path(__file__).resolve().parents:
         sys.path.insert(0, str(_parent))
         break
 
-from sure.runtime.evaluation.task_registry import allows_empty_prediction, normalize_task, task_profile
+from sure.runtime.evaluation.task_registry import (
+    allows_empty_prediction,
+    infer_sample_task,
+    normalize_task,
+    task_profile,
+)
 from sure.runtime.model_server.launch import declared_server_command, resolve_python_server_command
 from sure.runtime.prediction_payload import (
     extract_mcp_payload as _extract_response_payload,
@@ -1373,11 +1378,9 @@ def main() -> int:
         selected = set(selected_keys)
         samples = [sample for sample in samples if str(sample.get("key", "")) in selected]
     first_sample = samples[0] if samples else {}
-    raw_sample_task = str(first_sample.get("task") or "").strip()
-    if not raw_sample_task and "user_segments" in first_sample and "schema_version" in first_sample:
-        raw_sample_task = "FULL_DUPLEX"
-    sample_task = raw_sample_task
-    sample_language = str(first_sample.get("language") or "") if samples else ""
+    sample_task = infer_sample_task(first_sample)
+    default_lang = "any" if sample_task in {"MER", "FULL_DUPLEX"} else ""
+    sample_language = str(first_sample.get("language") or default_lang) if samples else ""
 
     model_cfg = _load_yaml(model_dir / "config.yaml")
     model_name = canonical_model_name(model_dir, model_cfg)

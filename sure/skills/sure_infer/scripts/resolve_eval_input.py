@@ -41,6 +41,7 @@ from evaluation_capabilities import default_metrics_for_task_language, supported
 from harness_runtime import HarnessRuntimeBindingError, load_harness_runtime
 from resolve_evaluation_engine import resolve_engine_root
 from resolve_model_dir import APPROVED_MODELS_ROOT, resolve_approved_model
+from sure.runtime.evaluation.task_registry import infer_sample_task
 from sure.site.loader import load_site_policy
 
 
@@ -53,6 +54,8 @@ TEXT_DEFAULT_METRICS = {
     "SER": "accuracy",
     "GR": "accuracy",
     "SLU": "accuracy",
+    "MER": "rmse",
+    "FULL_DUPLEX": "ird",
     "SPEECH_UNDERSTANDING": "accuracy",
 }
 RUN_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._=-]{0,199}$")
@@ -726,8 +729,9 @@ def _dataset_details(
         source_root = info.get("source_root") or sample_meta.get("source_dataset_root")
         source_name = info.get("source_dataset_name") or sample_meta.get("source_dataset_name")
         version_id = info.get("version_id") or sample_meta.get("version_id")
-        dataset_task = _normalize_task(info.get("task") or first_sample.get("task") or "")
-        language = str(info.get("language") or first_sample.get("language") or "").lower()
+        dataset_task = _normalize_task(info.get("task") or infer_sample_task(first_sample) or "")
+        default_language = "any" if dataset_task in {"MER", "FULL_DUPLEX"} else ""
+        language = str(info.get("language") or first_sample.get("language") or default_language).lower()
         source_supported_tasks: tuple[str, ...] = ()
         # A source path is the identity of the source pool, not of whichever
         # per-task projection happens to be cached. Re-resolve it every time so
@@ -795,9 +799,10 @@ def _dataset_details(
             info = manager.get_info(dataset_name) or {}
             jsonl_path = Path(str(info.get("jsonl_path") or manager.get_jsonl_path(dataset_name)))
             first_sample = _first_jsonl_sample(jsonl_path)
-            dataset_task = _normalize_task(info.get("task") or first_sample.get("task") or "")
+            dataset_task = _normalize_task(info.get("task") or infer_sample_task(first_sample) or "")
             task = _effective_dataset_task(dataset_task, model_task, requested_metrics)
-            language = str(info.get("language") or first_sample.get("language") or "").lower()
+            default_language = "any" if dataset_task in {"MER", "FULL_DUPLEX"} else ""
+            language = str(info.get("language") or first_sample.get("language") or default_language).lower()
             if not info and not jsonl_path.exists():
                 raise _unresolved_dataset_error(dataset_name, jsonl_path)
             detail = {

@@ -32,6 +32,7 @@ from .source_resolver import (
     resolve_site_source_entry,
     source_default_task,
 )
+from sure.runtime.evaluation.task_registry import infer_sample_task
 
 logger = get_logger(__name__)
 
@@ -1634,12 +1635,16 @@ class DatasetManager:
                         first_sample = json.loads(line)
                         break
             sample_meta = first_sample.get("metadata") if isinstance(first_sample.get("metadata"), dict) else {}
+            inferred_task = infer_sample_task(first_sample) or None
+            inferred_language = first_sample.get("language")
+            if not inferred_language and inferred_task in {"MER", "FULL_DUPLEX"}:
+                inferred_language = "any"
             info = {
                 "name": existing_jsonl.stem,
                 "display_name": existing_jsonl.stem,
                 "config_name": existing_jsonl.stem,
-                "task": first_sample.get("task"),
-                "language": first_sample.get("language"),
+                "task": inferred_task,
+                "language": inferred_language,
                 "source": _normalized_source(
                     sample_meta.get("source") or first_sample.get("source") or "local_jsonl"
                 ),

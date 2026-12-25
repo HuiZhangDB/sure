@@ -518,6 +518,646 @@ class FullDuplexInferenceArgumentsTests(unittest.TestCase):
                     )
                 self.assertAlmostEqual(eval_result["score"], 250.0, places=6)
 
+    def test_mer_bridge_rejects_swapped_prediction_music_id(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            pred_txt = root / "mer_smoke.txt"
+            pred_jsonl = root / "mer_smoke.jsonl"
+            # Swap valence/arousal AND swap prediction.music_id between the two rows.
+            # Without identity validation the engine re-pairs by music_id and scores RMSE 0.0.
+            rows = [
+                {
+                    "key": "mer_smoke_001",
+                    "dataset": "mer_smoke",
+                    "task": "MER",
+                    "language": "any",
+                    "prediction": {"music_id": "mer_smoke_002", "valence": 0.28, "arousal": 0.31},
+                    "normalized_prediction": '{"arousal":0.31,"music_id":"mer_smoke_002","valence":0.28}',
+                },
+                {
+                    "key": "mer_smoke_002",
+                    "dataset": "mer_smoke",
+                    "task": "MER",
+                    "language": "any",
+                    "prediction": {"music_id": "mer_smoke_001", "valence": 0.78, "arousal": 0.72},
+                    "normalized_prediction": '{"arousal":0.72,"music_id":"mer_smoke_001","valence":0.78}',
+                },
+            ]
+            pred_txt.write_text(
+                "".join(f"{row['key']}\t{row['normalized_prediction']}\n" for row in rows),
+                encoding="utf-8",
+            )
+            pred_jsonl.write_text(
+                "".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows),
+                encoding="utf-8",
+            )
+
+            validation = validate_prediction_file(_EvaluationManager(MER_SMOKE_GT), "mer_smoke", pred_txt, True)
+            self.assertFalse(validation["is_valid"])
+            self.assertEqual(validation["contract_violation_keys"], ["mer_smoke_001", "mer_smoke_002"])
+
+            with (
+                mock.patch.object(evaluation, "_evaluation_python", return_value=sys.executable),
+                mock.patch.object(
+                    evaluation,
+                    "_evaluation_runtime_binding",
+                    return_value={"runtime_id": "test-python", "python_executable": sys.executable},
+                ),
+                mock.patch.object(evaluation, "evaluation_child_environment", return_value={"PATH": ""}),
+            ):
+                with self.assertRaisesRegex(ValueError, "music_id"):
+                    evaluation.evaluate_structured_prediction_file_external(
+                        _EvaluationManager(MER_SMOKE_GT),
+                        _SotaManager(),
+                        "mer_smoke",
+                        pred_txt,
+                        engine_source="submodule",
+                        engine_root=ENGINE_ROOT,
+                        external_runs_dir=root / "external",
+                        device="cpu",
+                        cache_dir=None,
+                        timeout=60,
+                        metric_override="rmse",
+                        task_override="MER",
+                    )
+
+    def test_mer_dynamic_bridge_rejects_mismatched_frame_time(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            ref_jsonl = root / "mer_dynamic_ref.jsonl"
+            ref_rows = [
+                {"key": "song1_15.5", "task": "MER", "music_id": "song1", "frame_time": 15.5, "valence": 0.5, "arousal": 0.6},
+                {"key": "song1_16.0", "task": "MER", "music_id": "song1", "frame_time": 16.0, "valence": 0.7, "arousal": 0.8},
+            ]
+            ref_jsonl.write_text("".join(json.dumps(r) + "\n" for r in ref_rows), encoding="utf-8")
+
+            pred_txt = root / "mer_dynamic.txt"
+            pred_jsonl = root / "mer_dynamic.jsonl"
+            pred_rows = [
+                {
+                    "key": "song1_15.5",
+                    "dataset": "mer_dynamic",
+                    "task": "MER",
+                    "prediction": {"music_id": "song1", "frame_time": 16.0, "valence": 0.7, "arousal": 0.8},
+                    "normalized_prediction": '{"arousal":0.8,"frame_time":16.0,"music_id":"song1","valence":0.7}',
+                },
+                {
+                    "key": "song1_16.0",
+                    "dataset": "mer_dynamic",
+                    "task": "MER",
+                    "prediction": {"music_id": "song1", "frame_time": 15.5, "valence": 0.5, "arousal": 0.6},
+                    "normalized_prediction": '{"arousal":0.6,"frame_time":15.5,"music_id":"song1","valence":0.5}',
+                },
+            ]
+            pred_txt.write_text("".join(f"{r['key']}\t{r['normalized_prediction']}\n" for r in pred_rows), encoding="utf-8")
+            pred_jsonl.write_text("".join(json.dumps(r) + "\n" for r in pred_rows), encoding="utf-8")
+
+            validation = validate_prediction_file(_EvaluationManager(ref_jsonl), "mer_dynamic", pred_txt, True)
+            self.assertFalse(validation["is_valid"])
+            self.assertEqual(validation["contract_violation_keys"], ["song1_15.5", "song1_16.0"])
+
+            with (
+                mock.patch.object(evaluation, "_evaluation_python", return_value=sys.executable),
+                mock.patch.object(
+                    evaluation,
+                    "_evaluation_runtime_binding",
+                    return_value={"runtime_id": "test-python", "python_executable": sys.executable},
+                ),
+                mock.patch.object(evaluation, "evaluation_child_environment", return_value={"PATH": ""}),
+            ):
+                with self.assertRaisesRegex(ValueError, "frame_time"):
+                    evaluation.evaluate_structured_prediction_file_external(
+                        _EvaluationManager(ref_jsonl),
+                        _SotaManager(),
+                        "mer_dynamic",
+                        pred_txt,
+                        engine_source="submodule",
+                        engine_root=ENGINE_ROOT,
+                        external_runs_dir=root / "external",
+                        device="cpu",
+                        cache_dir=None,
+                        timeout=60,
+                        metric_override="dynamic_rmse",
+                        task_override="MER",
+                    )
+
+    def test_full_duplex_bridge_rejects_mismatched_prediction_key(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            pred_txt = root / "full_duplex_smoke.txt"
+            pred_jsonl = root / "full_duplex_smoke.jsonl"
+            row = {
+                "key": "full_duplex_smoke_001",
+                "dataset": "full_duplex_smoke",
+                "task": "FULL_DUPLEX",
+                "prediction": {
+                    "key": "wrong_conversation_key",
+                    "system_segments": [{"id": "a1", "start": 2.75, "end": 6.25}],
+                },
+                "normalized_prediction": '{"key":"wrong_conversation_key","system_segments":[{"end":6.25,"id":"a1","start":2.75}]}',
+            }
+            pred_txt.write_text(f"{row['key']}\t{row['normalized_prediction']}\n", encoding="utf-8")
+            pred_jsonl.write_text(json.dumps(row) + "\n", encoding="utf-8")
+
+            validation = validate_prediction_file(_EvaluationManager(FULL_DUPLEX_SMOKE_GT), "full_duplex_smoke", pred_txt, True)
+            self.assertFalse(validation["is_valid"])
+            self.assertEqual(validation["contract_violation_keys"], ["full_duplex_smoke_001"])
+
+            with (
+                mock.patch.object(evaluation, "_evaluation_python", return_value=sys.executable),
+                mock.patch.object(
+                    evaluation,
+                    "_evaluation_runtime_binding",
+                    return_value={"runtime_id": "test-python", "python_executable": sys.executable},
+                ),
+                mock.patch.object(evaluation, "evaluation_child_environment", return_value={"PATH": ""}),
+            ):
+                with self.assertRaisesRegex(ValueError, "prediction key"):
+                    evaluation.evaluate_structured_prediction_file_external(
+                        _EvaluationManager(FULL_DUPLEX_SMOKE_GT),
+                        _SotaManager(),
+                        "full_duplex_smoke",
+                        pred_txt,
+                        engine_source="submodule",
+                        engine_root=ENGINE_ROOT,
+                        external_runs_dir=root / "external",
+                        device="cpu",
+                        cache_dir=None,
+                        timeout=60,
+                        metric_override="ird",
+                    )
+
+    def test_taskless_full_duplex_prediction_reuse_and_route_resolution(self) -> None:
+        import argparse
+        import import_prediction_source
+        import preflight_evaluation_support
+        import resolve_eval_input
+        import resolve_evaluation_route_plan
+        import run_eval
+        from sure_eval.core.config import Config
+        from sure_eval.datasets import DatasetManager
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            datasets_root = root / "datasets"
+            jsonl_dir = datasets_root / "sure_benchmark" / "jsonl"
+            jsonl_dir.mkdir(parents=True)
+            ds_jsonl = jsonl_dir / "full_duplex_smoke.jsonl"
+            ds_jsonl.write_text(FULL_DUPLEX_SMOKE_GT.read_text(encoding="utf-8"), encoding="utf-8")
+            cfg_path = root / "config.yaml"
+            cfg_path.write_text(yaml.safe_dump({"data": {"datasets": str(datasets_root)}}), encoding="utf-8")
+
+            manager = DatasetManager(Config.from_yaml(str(cfg_path)))
+            info = manager.get_info("full_duplex_smoke")
+            self.assertIsNotNone(info)
+            assert info is not None
+            self.assertEqual(info["task"], "FULL_DUPLEX")
+            self.assertEqual(info["language"], "any")
+
+            details = resolve_eval_input._dataset_details(
+                manager,
+                ["full_duplex_smoke"],
+                [],
+                ENGINE_ROOT,
+                model_task="FULL_DUPLEX",
+            )
+            self.assertEqual(len(details), 1)
+            self.assertEqual(details[0]["task"], "FULL_DUPLEX")
+            self.assertEqual(details[0]["language"], "any")
+            self.assertEqual(details[0]["default_metrics"], ["ird"])
+
+            resolved_input = {
+                "datasets": details,
+                "evaluation": {"engine": {"engine_root": str(ENGINE_ROOT)}},
+            }
+            preflight = preflight_evaluation_support.build_preflight(resolved_input)
+            self.assertTrue(preflight["supported"], preflight)
+            self.assertEqual(preflight["checks"][0]["task"], "FULL_DUPLEX")
+            self.assertEqual(preflight["checks"][0]["metric"], "ird")
+
+            input_path = root / "eval_input_resolved.json"
+            input_path.write_text(json.dumps(resolved_input), encoding="utf-8")
+            with mock.patch.object(
+                resolve_evaluation_route_plan,
+                "ensure_evaluation_runtime",
+                return_value={"runtime_id": "test-python", "python_executable": sys.executable},
+            ):
+                route_plan = resolve_evaluation_route_plan.build_route_plan(
+                    input_path,
+                    evaluation_engine_root=str(ENGINE_ROOT),
+                )
+            self.assertTrue(route_plan["can_run_now"], route_plan)
+            self.assertEqual(route_plan["datasets"][0]["task"], "FULL_DUPLEX")
+            self.assertEqual(
+                route_plan["datasets"][0]["selected_routes"][0]["pipeline_id"],
+                "full_duplex.any.ird.duplex_timeline_v1.fdbench_timing_v1",
+            )
+
+            # Prediction reuse (both full copy and max_samples filtered import)
+            src_pred_dir = root / "source_preds"
+            src_pred_dir.mkdir()
+            src_txt = src_pred_dir / "full_duplex_smoke.txt"
+            src_jsonl = src_pred_dir / "full_duplex_smoke.jsonl"
+            pred_row = {
+                "key": "full_duplex_smoke_001",
+                "dataset": "full_duplex_smoke",
+                "prediction": {
+                    "schema_version": 1,
+                    "key": "full_duplex_smoke_001",
+                    "time_unit": "seconds",
+                    "time_origin": "conversation_start",
+                    "system_segments": [
+                        {"id": "a1", "start": 2.75, "end": 6.25},
+                        {"id": "a2", "start": 8.4, "end": 9.0},
+                    ],
+                },
+                "normalized_prediction": '{"key":"full_duplex_smoke_001","schema_version":1,"system_segments":[{"end":6.25,"id":"a1","start":2.75},{"end":9.0,"id":"a2","start":8.4}],"time_origin":"conversation_start","time_unit":"seconds"}',
+            }
+            src_txt.write_text(f"{pred_row['key']}\t{pred_row['normalized_prediction']}\n", encoding="utf-8")
+            src_jsonl.write_text(json.dumps(pred_row) + "\n", encoding="utf-8")
+            source_resolved = root / "prediction_source_resolved.json"
+            source_resolved.write_text(
+                json.dumps(
+                    {
+                        "model_name": "duplex_model",
+                        "source_results_dir": str(root / "source_run"),
+                        "predictions": [
+                            {
+                                "dataset": "full_duplex_smoke",
+                                "txt": str(src_txt),
+                                "jsonl": str(src_jsonl),
+                            }
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            for max_samples in (0, 1):
+                reval_dir = root / f"reval_{max_samples}"
+                manifest = import_prediction_source.import_predictions(
+                    argparse.Namespace(
+                        source_resolved=str(source_resolved),
+                        run_dir=str(reval_dir),
+                        config=str(cfg_path),
+                        copy_mode="copy",
+                        max_samples=max_samples,
+                        output=None,
+                    )
+                )
+                imported = manifest["imported"]
+                self.assertEqual(imported[0]["task"], "FULL_DUPLEX")
+                self.assertEqual(imported[0]["language"], "any")
+                default_metrics = run_eval._engine_default_metric_selection(imported, ENGINE_ROOT)
+                self.assertEqual(default_metrics, {"full_duplex_smoke": ["ird"]})
+                with (
+                    mock.patch.object(evaluation, "_evaluation_python", return_value=sys.executable),
+                    mock.patch.object(
+                        evaluation,
+                        "_evaluation_runtime_binding",
+                        return_value={"runtime_id": "test-python", "python_executable": sys.executable},
+                    ),
+                    mock.patch.object(evaluation, "evaluation_child_environment", return_value={"PATH": ""}),
+                ):
+                    pipeline_ids, by_ds = run_eval._pipeline_ids_for_metrics(
+                        ["ird"],
+                        engine_root=ENGINE_ROOT,
+                        imported=imported,
+                        metrics_by_dataset=default_metrics,
+                    )
+                self.assertEqual(pipeline_ids, ["full_duplex.any.ird.duplex_timeline_v1.fdbench_timing_v1"])
+                self.assertEqual(
+                    by_ds["full_duplex_smoke"],
+                    ["full_duplex.any.ird.duplex_timeline_v1.fdbench_timing_v1"],
+                )
+
+    def test_taskless_full_duplex_parallel_predictions_multiprocess_and_resume(self) -> None:
+        import os
+        import infer_entrypoint
+        import parallel_predictions as parallel
+
+        fixture_sample = json.loads(FULL_DUPLEX_SMOKE_GT.read_text(encoding="utf-8").splitlines()[0])
+        second_sample = {**fixture_sample, "key": "full_duplex_smoke_002"}
+        self.assertNotIn("task", fixture_sample)
+
+        multi_key_server = r"""
+import json
+import sys
+from pathlib import Path
+
+for raw in sys.stdin:
+    if not raw.strip():
+        continue
+    req = json.loads(raw)
+    req_id = req.get("id")
+    method = req.get("method")
+    if method == "initialize":
+        resp = {"jsonrpc": "2.0", "id": req_id, "result": {"protocolVersion": "2024-11-05"}}
+    elif method == "tools/list":
+        resp = {"jsonrpc": "2.0", "id": req_id, "result": {"tools": [{"name": "evaluate_duplex_timing"}]}}
+    elif method == "tools/call":
+        arguments = (req.get("params") or {}).get("arguments") or {}
+        if "audio_path" in arguments:
+            resp = {"jsonrpc": "2.0", "id": req_id, "error": {"message": "unexpected audio_path"}}
+        else:
+            rows = [
+                json.loads(line)
+                for line in Path(arguments["timeline_jsonl"]).read_text(encoding="utf-8").splitlines()
+                if line.strip()
+            ]
+            sample_key = rows[0]["key"]
+            payload = {
+                "schema_version": 1,
+                "key": sample_key,
+                "time_unit": "seconds",
+                "time_origin": "conversation_start",
+                "system_segments": [
+                    {"id": "a1", "start": 2.75, "end": 6.25},
+                    {"id": "a2", "start": 8.4, "end": 9.0},
+                ],
+            }
+            resp = {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "result": {"content": [{"type": "text", "text": json.dumps(payload)}]},
+            }
+    else:
+        resp = {"jsonrpc": "2.0", "id": req_id, "result": {}}
+    sys.stdout.write(json.dumps(resp) + "\n")
+    sys.stdout.flush()
+"""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            model_dir = root / "full_duplex_model"
+            (model_dir / "artifacts").mkdir(parents=True)
+            server_script = model_dir / "server.py"
+            server_script.write_text(multi_key_server, encoding="utf-8")
+            config = {
+                "model": {"name": "full_duplex_model", "task": "FULL_DUPLEX"},
+                "server": {
+                    "command": [sys.executable, str(server_script)],
+                    "protocol": "mcp",
+                    "timeout": 30,
+                    "startup_timeout_sec": 30,
+                    "env": {"DEVICE": "cpu"},
+                },
+                "tools": [
+                    {
+                        "name": "evaluate_duplex_timing",
+                        "input_schema": {
+                            "type": "object",
+                            "properties": {"timeline_jsonl": {"type": "string"}},
+                            "required": ["timeline_jsonl"],
+                        },
+                    }
+                ],
+            }
+            (model_dir / "config.yaml").write_text(yaml.safe_dump(config), encoding="utf-8")
+            runtime_id = "test-fd-parallel"
+            inventory = {
+                "schema": "sure.onboard.runtime_inventory.v2",
+                "status": "ready",
+                "model": {"name": "full_duplex_model"},
+                "policy": {
+                    "eval_runtime": "python",
+                    "host_python_fallback": False,
+                    "image_override_allowed": False,
+                },
+                "model_runtime": {
+                    "required": True,
+                    "runtime_id": runtime_id,
+                    "lock_sha256": "a" * 64,
+                    "server_command": [sys.executable, str(server_script)],
+                    "tool_names": ["evaluate_duplex_timing"],
+                },
+            }
+            (model_dir / "artifacts" / "runtime_inventory.json").write_text(
+                json.dumps(inventory), encoding="utf-8"
+            )
+
+            datasets_root = root / "data"
+            jsonl_dir = datasets_root / "sure_benchmark" / "jsonl"
+            jsonl_dir.mkdir(parents=True)
+            ds_jsonl = jsonl_dir / "full_duplex_smoke.jsonl"
+            ds_jsonl.write_text(
+                json.dumps(fixture_sample) + "\n" + json.dumps(second_sample) + "\n",
+                encoding="utf-8",
+            )
+            cfg_path = root / "harness.yaml"
+            cfg_path.write_text(yaml.safe_dump({"data": {"datasets": str(datasets_root)}}), encoding="utf-8")
+
+            run_dir = root / "product"
+            run_dir.mkdir()
+            env = {
+                **os.environ,
+                "MODEL_PYTHON": sys.executable,
+                "SURE_EVAL_MODEL_RUNTIME_ID": runtime_id,
+                "SURE_EVAL_MODEL_WORKING_DIR": str(model_dir),
+                "SURE_EVAL_CONFIG": str(cfg_path),
+                "PYTHONDONTWRITEBYTECODE": "1",
+            }
+            ctx = infer_entrypoint.Ctx(
+                repo_root=SCRIPT_DIR.parent,
+                harness_root=HARNESS_ROOT,
+                model_name="full_duplex_model",
+                model_dir=model_dir,
+                run_dir=run_dir,
+                run_id="fd-parallel-test",
+                protocol_id="standard_system",
+                requested_datasets=["full_duplex_smoke"],
+                max_samples=0,
+                no_resume=True,
+                device="cuda",
+                metrics="",
+                smoke_samples=None,
+                require_nonempty_predictions=False,
+                child_env=env,
+                tool_name="evaluate_duplex_timing",
+                datasets_root=datasets_root,
+                datasets=["full_duplex_smoke"],
+                num_workers=2,
+                gpu_devices=["0", "1"],
+            )
+            with mock.patch.dict(os.environ, env):
+                report = parallel.run_dataset(ctx, "full_duplex_smoke")
+                self.assertEqual(report["status"], "completed", report)
+                self.assertEqual(report["generated"], 2)
+                self.assertEqual(report["effective_workers"], 2)
+
+                published_rows = [
+                    json.loads(line)
+                    for line in (run_dir / "predictions" / "full_duplex_smoke.jsonl").read_text(encoding="utf-8").splitlines()
+                    if line.strip()
+                ]
+                self.assertEqual([r["key"] for r in published_rows], ["full_duplex_smoke_001", "full_duplex_smoke_002"])
+                self.assertEqual([r["task"] for r in published_rows], ["FULL_DUPLEX", "FULL_DUPLEX"])
+                manifest = json.loads((run_dir / "predictions" / "manifest.json").read_text(encoding="utf-8"))
+                self.assertEqual(manifest["datasets"][0]["task"], "FULL_DUPLEX")
+                self.assertEqual(manifest["datasets"][0]["language"], "any")
+
+                # Resuming reuses both taskless FULL_DUPLEX rows without launching new workers.
+                ctx.no_resume = False
+                resumed = parallel.run_dataset(ctx, "full_duplex_smoke")
+                self.assertEqual(resumed["status"], "completed", resumed)
+                self.assertEqual(resumed["reused"], 2)
+                self.assertEqual(resumed["effective_workers"], 0)
+
+    def test_mer_metric_formatting_and_direction_avoid_percentage(self) -> None:
+        for metric in ("rmse", "mae", "dynamic_rmse", "dynamic_mae"):
+            with self.subTest(metric=metric):
+                report = evaluation._standard_report_row_v1(
+                    row={"dataset": "mer_smoke", "task": "MER", "metric": metric, "result": {"score": 0.455}},
+                    validation={},
+                    run_id="run1",
+                    protocol_id="strict_core",
+                    model_dir=None,
+                    tool_name="mer_model",
+                )
+                self.assertEqual(report["metric"]["unit"], "score")
+                self.assertEqual(report["metric"]["display"], "0.455000")
+                self.assertNotIn("%", report["metric"]["display"])
+                self.assertFalse(report["metric"]["higher_is_better"])
+
+        for metric in ("pcc", "r2", "ccc", "dynamic_pcc", "dynamic_r2", "dynamic_ccc"):
+            with self.subTest(metric=metric):
+                report = evaluation._standard_report_row_v1(
+                    row={"dataset": "mer_smoke", "task": "MER", "metric": metric, "result": {"score": 0.81}},
+                    validation={},
+                    run_id="run1",
+                    protocol_id="strict_core",
+                    model_dir=None,
+                    tool_name="mer_model",
+                )
+                self.assertEqual(report["metric"]["unit"], "score")
+                self.assertEqual(report["metric"]["display"], "0.810000")
+                self.assertTrue(report["metric"]["higher_is_better"])
+
+        # Regression guard: ASR code-switch Mixed Error Rate ("mer") stays a percentage.
+        asr_mer = evaluation._standard_report_row_v1(
+            row={"dataset": "asr_cs", "task": "ASR", "metric": "mer", "result": {"score": 0.1234}},
+            validation={},
+            run_id="run1",
+            protocol_id="strict_core",
+            model_dir=None,
+            tool_name="asr_model",
+        )
+        self.assertEqual(asr_mer["metric"]["unit"], "fraction")
+        self.assertEqual(asr_mer["metric"]["display"], "12.34%")
+        self.assertFalse(asr_mer["metric"]["higher_is_better"])
+
+    def test_full_duplex_metric_semantics_and_no_events_handling(self) -> None:
+        import generate_report_snapshot as snapshot
+
+        # Optimization direction and ms unit for all 4 FULL_DUPLEX timing metrics.
+        expected_directions = {
+            "ird": False,
+            "fsed": False,
+            "ert": None,
+            "eit": None,
+        }
+        for metric, expected_direction in expected_directions.items():
+            with self.subTest(metric=metric):
+                report = evaluation._standard_report_row_v1(
+                    row={
+                        "dataset": "full_duplex_smoke",
+                        "task": "FULL_DUPLEX",
+                        "metric": metric,
+                        "result": {"score": 250.0, "score_is_measured": True, "sample_count": 1, "measurement_status": "ok"},
+                    },
+                    validation={},
+                    run_id="run1",
+                    protocol_id="strict_core",
+                    model_dir=None,
+                    tool_name="duplex_model",
+                )
+                self.assertEqual(report["metric"]["unit"], "ms")
+                self.assertEqual(report["metric"]["display"], "250.000000 ms")
+                self.assertIs(report["metric"]["higher_is_better"], expected_direction)
+                self.assertEqual(report["status"], "success")
+
+        # End-to-end real engine check with silent prediction (system_segments=[]) -> no_events!
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            pred_txt = root / "full_duplex_smoke.txt"
+            pred_jsonl = root / "full_duplex_smoke.jsonl"
+            silent_row = {
+                "key": "full_duplex_smoke_001",
+                "dataset": "full_duplex_smoke",
+                "task": "FULL_DUPLEX",
+                "prediction": {
+                    "schema_version": 1,
+                    "key": "full_duplex_smoke_001",
+                    "time_unit": "seconds",
+                    "time_origin": "conversation_start",
+                    "system_segments": [],
+                },
+                "normalized_prediction": '{"key":"full_duplex_smoke_001","schema_version":1,"system_segments":[],"time_origin":"conversation_start","time_unit":"seconds"}',
+            }
+            pred_txt.write_text(f"{silent_row['key']}\t{silent_row['normalized_prediction']}\n", encoding="utf-8")
+            pred_jsonl.write_text(json.dumps(silent_row) + "\n", encoding="utf-8")
+
+            with (
+                mock.patch.object(evaluation, "_evaluation_python", return_value=sys.executable),
+                mock.patch.object(
+                    evaluation,
+                    "_evaluation_runtime_binding",
+                    return_value={"runtime_id": "test-python", "python_executable": sys.executable},
+                ),
+                mock.patch.object(evaluation, "evaluation_child_environment", return_value={"PATH": ""}),
+            ):
+                eval_result = evaluation.evaluate_structured_prediction_file_external(
+                    _EvaluationManager(FULL_DUPLEX_SMOKE_GT),
+                    _SotaManager(),
+                    "full_duplex_smoke",
+                    pred_txt,
+                    engine_source="submodule",
+                    engine_root=ENGINE_ROOT,
+                    external_runs_dir=root / "external",
+                    device="cpu",
+                    cache_dir=None,
+                    timeout=60,
+                    metric_override="ird",
+                )
+
+            self.assertIsNone(eval_result["score"])
+            self.assertIsNone(eval_result["rps"])
+            self.assertEqual(eval_result["status"], "no_events")
+            self.assertFalse(eval_result["measurement"]["score_is_measured"])
+            self.assertEqual(eval_result["measurement"]["sample_count"], 0)
+            self.assertEqual(eval_result["measurement"]["measurement_status"], "no_events")
+            self.assertEqual(eval_result["measurement"]["compatibility_score"], 0.0)
+
+            payload_row = evaluation._dataset_metric_row(eval_result)
+            self.assertIsNone(payload_row["result"]["score"])
+            self.assertFalse(payload_row["result"]["score_is_measured"])
+            self.assertEqual(payload_row["status"], "no_events")
+
+            # Merge-payload round-trip handles unmeasured no_events rows cleanly.
+            roundtrip = evaluation._legacy_result_from_payload_row(payload_row, root / "evaluation_payload.json")
+            self.assertIsNone(roundtrip["score"])
+            self.assertEqual(roundtrip["status"], "no_events")
+
+            report_row = evaluation._standard_report_row_v1(
+                row=payload_row,
+                validation={"is_valid": True},
+                run_id="run1",
+                protocol_id="strict_core",
+                model_dir=None,
+                tool_name="duplex_model",
+            )
+            self.assertIsNone(report_row["metric"]["score"])
+            self.assertEqual(report_row["metric"]["unit"], "ms")
+            self.assertEqual(report_row["metric"]["display"], "N/A (no_events)")
+            self.assertFalse(report_row["metric"]["higher_is_better"])
+            self.assertFalse(report_row["metric"]["score_is_measured"])
+            self.assertEqual(report_row["metric"]["sample_count"], 0)
+            self.assertEqual(report_row["metric"]["measurement_status"], "no_events")
+            self.assertEqual(report_row["metric"]["compatibility_score"], 0.0)
+            self.assertEqual(report_row["status"], "no_events")
+
+            summary_md = snapshot._build_result_summary([report_row])
+            self.assertIn("N/A (no_events)", summary_md)
+            self.assertIn("no_events", summary_md)
+
 
 if __name__ == "__main__":
     unittest.main()
